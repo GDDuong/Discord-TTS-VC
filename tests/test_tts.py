@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +24,23 @@ class LanguageTests(unittest.TestCase):
 
 
 class SettingsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_server_keeps_limits_and_can_toggle_say_access(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.sqlite3"
+            db = sqlite3.connect(path)
+            db.executescript("""
+                CREATE TABLE server (guild_id INTEGER PRIMARY KEY, cooldown INTEGER, max_length INTEGER);
+                INSERT INTO server VALUES (1, 8, 120);
+            """)
+            db.close()
+            async with Settings(path) as settings:
+                self.assertEqual(await settings.server(1), ServerSettings(8, 120, "everyone"))
+                await settings.server(1, say_access="allowlist")
+            async with Settings(path) as settings:
+                self.assertEqual(await settings.server(1), ServerSettings(8, 120, "allowlist"))
+                await settings.server(1, say_access="everyone")
+                self.assertEqual(await settings.server(1), ServerSettings(8, 120, "everyone"))
+
     async def test_defaults_partial_updates_and_persistence(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "settings.sqlite3"
@@ -39,16 +57,16 @@ class SettingsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await settings.personal(2, 2), PersonalSettings())
                 self.assertEqual(await settings.server(1), ServerSettings(max_length=100))
 
-    async def test_allowlists_require_both_entries_for_the_same_server(self):
+    async def test_allowlists_are_scoped_to_each_server(self):
         async with Settings(Path(":memory:")) as settings:
             await settings.set_allowed(1, "channel", 2, True)
             await settings.set_allowed(2, "user", 3, True)
-            self.assertFalse(await settings.allowed(1, 2, 3))
+            self.assertFalse(await settings.allowed(1, "user", 3))
             await settings.set_allowed(1, "user", 3, True)
-            self.assertTrue(await settings.allowed(1, 2, 3))
+            self.assertTrue(await settings.allowed(1, "user", 3))
             self.assertEqual(await settings.allowlist(1, "user", 0), [3])
             await settings.set_allowed(1, "channel", 2, False)
-            self.assertFalse(await settings.allowed(1, 2, 3))
+            self.assertFalse(await settings.allowed(1, "channel", 2))
 
 
 class FakeVoice:
@@ -183,6 +201,10 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
                 {"say", "join", "leave", "pause", "resume", "queue",
                  "clear-queue", "config"},
             )
+            queue = bot.tree.get_command("queue", guild=guild)
+            self.assertTrue(queue.default_permissions.administrator)
+            with self.assertRaises(discord.app_commands.MissingPermissions):
+                await queue._check_can_run(SimpleNamespace(permissions=discord.Permissions.none()))
             config = bot.tree.get_command("config", guild=guild)
             self.assertEqual({command.name for command in config.commands},
                              {"personal", "server", "channel", "user", "allowlist"})
@@ -207,10 +229,15 @@ class BotTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(player, "enqueue") as enqueue:
                 await say.callback(say.binding, interaction, text="hello")
                 enqueue.assert_not_called()
-                self.assertIn("allowlists", interaction.followup.send.await_args.args[0])
+                self.assertIn("text channel", interaction.followup.send.await_args.args[0])
                 await settings.set_allowed(1, "channel", 4, True)
-                await settings.set_allowed(1, "user", 2, True)
+                self.assertIsNone(await say.binding.admission_error(interaction, "hello", player))
+                await settings.server(1, say_access="allowlist")
                 await settings.server(1, max_length=20)
+                await say.callback(say.binding, interaction, text="hello")
+                enqueue.assert_not_called()
+                self.assertIn("user allowlist", interaction.followup.send.await_args.args[0])
+                await settings.set_allowed(1, "user", 2, True)
                 await say.callback(say.binding, interaction, text="x" * 21)
                 enqueue.assert_not_called()
                 self.assertIn("characters", interaction.followup.send.await_args.args[0])

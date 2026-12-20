@@ -17,6 +17,7 @@ class PersonalSettings:
 class ServerSettings:
     cooldown: int = 3
     max_length: int = 350
+    say_access: str = "everyone"
 
 
 class Settings:
@@ -42,7 +43,8 @@ class Settings:
                 CREATE TABLE IF NOT EXISTS server (
                     guild_id INTEGER PRIMARY KEY,
                     cooldown INTEGER NOT NULL DEFAULT 3,
-                    max_length INTEGER NOT NULL DEFAULT 350
+                    max_length INTEGER NOT NULL DEFAULT 350,
+                    say_access TEXT NOT NULL DEFAULT 'everyone'
                 );
                 CREATE TABLE IF NOT EXISTS allowlist (
                     guild_id INTEGER NOT NULL,
@@ -51,6 +53,10 @@ class Settings:
                     PRIMARY KEY (guild_id, kind, target_id)
                 );
             """)
+            async with self.db.execute("PRAGMA table_info(server)") as cursor:
+                columns = {row[1] for row in await cursor.fetchall()}
+            if "say_access" not in columns:
+                await self.db.execute("ALTER TABLE server ADD COLUMN say_access TEXT NOT NULL DEFAULT 'everyone'")
         except BaseException:
             await self.db.close()
             raise
@@ -83,21 +89,22 @@ class Settings:
             {"guild_id": guild_id, "user_id": user_id}) as cursor:
             return PersonalSettings(*(await cursor.fetchone()))
 
-    async def server(self, guild_id: int, cooldown=None, max_length=None) -> ServerSettings:
-        if cooldown is None and max_length is None:
+    async def server(self, guild_id: int, cooldown=None, max_length=None, say_access=None) -> ServerSettings:
+        if cooldown is None and max_length is None and say_access is None:
             async with self.db.execute("""
-                SELECT cooldown, max_length FROM server WHERE guild_id = ?
+                SELECT cooldown, max_length, say_access FROM server WHERE guild_id = ?
             """, (guild_id,)) as cursor:
                 row = await cursor.fetchone()
                 return ServerSettings(*row) if row else ServerSettings()
         async with self.db.execute("""
-            INSERT INTO server (guild_id, cooldown, max_length)
-            VALUES (:guild_id, COALESCE(:cooldown, 3), COALESCE(:max_length, 350))
+            INSERT INTO server (guild_id, cooldown, max_length, say_access)
+            VALUES (:guild_id, COALESCE(:cooldown, 3), COALESCE(:max_length, 350), COALESCE(:say_access, 'everyone'))
             ON CONFLICT (guild_id) DO UPDATE SET
                 cooldown = COALESCE(:cooldown, cooldown),
-                max_length = COALESCE(:max_length, max_length)
-            RETURNING cooldown, max_length
-        """, {"guild_id": guild_id, "cooldown": cooldown, "max_length": max_length}) as cursor:
+                max_length = COALESCE(:max_length, max_length),
+                say_access = COALESCE(:say_access, say_access)
+            RETURNING cooldown, max_length, say_access
+        """, {"guild_id": guild_id, "cooldown": cooldown, "max_length": max_length, "say_access": say_access}) as cursor:
             return ServerSettings(*(await cursor.fetchone()))
 
     async def set_allowed(self, guild_id: int, kind: str, target_id: int, allowed: bool):
@@ -108,12 +115,11 @@ class Settings:
         async with self.db.execute(sql, (guild_id, kind, target_id)):
             pass
 
-    async def allowed(self, guild_id: int, channel_id: int, user_id: int) -> bool:
+    async def allowed(self, guild_id: int, kind: str, target_id: int) -> bool:
         async with self.db.execute("""
-            SELECT COUNT(*) = 2 FROM allowlist WHERE guild_id = ? AND
-                ((kind = 'channel' AND target_id = ?) OR (kind = 'user' AND target_id = ?))
-        """, (guild_id, channel_id, user_id)) as cursor:
-            return bool((await cursor.fetchone())[0])
+            SELECT 1 FROM allowlist WHERE guild_id = ? AND kind = ? AND target_id = ?
+        """, (guild_id, kind, target_id)) as cursor:
+            return await cursor.fetchone() is not None
 
     async def allowlist(self, guild_id: int, kind: str, offset: int):
         async with self.db.execute("""

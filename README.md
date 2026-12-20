@@ -28,21 +28,23 @@ Run `python bot.py --debug` for verbose command, queue, voice selection, and pla
 
 ## Use the bot
 
-An administrator adds a text channel with `/config channel` and a member with `/config user`, setting `allow` to `True` for each. Both entries are required, including for admins who use `/say`. Use `/config allowlist` to review entries or set `allow` to `False` to revoke access for future submissions.
+An administrator approves a text channel with `/config channel allow:True`, enters a voice channel, and runs `/join`. By default, everyone in that voice channel can use `/say` from an approved text channel. The bot confirms each request privately.
 
-The admin enters the voice channel, runs `/join` to enable speech. Allowlisted members in that voice channel can now run `/say` from an allowlisted text channel. The defaults are a three-second cooldown per user, 350 characters per message, and up to 25 waiting messages per server.
+To restrict speech to specific members, use `/config server say_access:allowlist` and add members with `/config user allow:True`. Review entries with `/config allowlist`. Use `/config server say_access:everyone` to reopen access while keeping saved entries.
+
+The defaults are a three-second cooldown per user, 350 characters per message, and up to 25 waiting messages per server.
 
 | Command | Behavior |
 | --- | --- |
 | `/join`, `/leave` | Connect to the admin's voice channel or disconnect and discard speech. |
 | `/say` | Queue the supplied text for speech. |
 | `/pause`, `/resume` | Pause or resume the current audio. |
-| `/queue` | Show playback status and the number of waiting messages. |
+| `/queue` | Admins can view playback status and the number of waiting messages. |
 | `/clear-queue` | Remove waiting messages. Current speech can finish. |
 | `/config personal` | View or set your voice style, speed, pitch, volume, and fallback language for this server. |
-| `/config server` | View or set the server's cooldown and character limit. |
+| `/config server` | Set who can speak, the cooldown, and the character limit. |
 
-Voice and playback controls and server settings require Administrator permission. Personal settings and queue status are available to server members. Leaving, being disconnected by a moderator, or being moved stops current speech and clears the queue. After a disconnect, use `/join` to start again. Settings persist across restarts.
+Voice and playback controls and server settings require Administrator permission. Queue status is admin-only. All members can edit their personal preferences. Leaving, being disconnected by a moderator, or being moved stops current speech and clears the queue. After a disconnect, use `/join` to start again. Settings persist across restarts.
 
 ## Deploy with Docker
 
@@ -56,4 +58,4 @@ docker run -d --name discord-tts-vc --restart unless-stopped \
 
 ## Test
 
-Run `python -m unittest discover -s tests -v` in the virtual environment. For a live smoke test, install the bot in a test server and submit one full English sentence and one full Vietnamese sentence from an allowlisted account. Verify FIFO order, pause and resume, clear pending speech, and stop playback. Check that an account or text channel outside the allowlists cannot queue speech.
+Run `python -m unittest discover -s tests -v` in the virtual environment. For a live smoke test, install the bot in a test server and submit one full English sentence and one full Vietnamese sentence from an allowlisted account. Verify FIFO order, pause and resume, clear pending speech, and stop playback. Check that unapproved channels are blocked and that user restrictions apply in allowlist mode.

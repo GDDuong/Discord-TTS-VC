@@ -104,13 +104,17 @@ class Controls(commands.Cog):
 
     async def admission_error(self, interaction: discord.Interaction, text: str, player: Playback) -> str | None:
         user = interaction.user
-        if not await self.bot.settings.allowed(interaction.guild_id, interaction.channel_id, user.id):
-            return "Your account and this text channel must be on the TTS allowlists."
+        if not await self.bot.settings.allowed(interaction.guild_id, "channel", interaction.channel_id):
+            return "This text channel must be on the TTS allowlist."
+        limits = await self.bot.settings.server(interaction.guild_id)
+        if limits.say_access == "allowlist" and not await self.bot.settings.allowed(
+            interaction.guild_id, "user", user.id
+        ):
+            return "Your account must be on the TTS user allowlist."
         if not player.connected():
             return "TTS is off. Ask a server admin to use `/join`."
         if not user.voice or not user.voice.channel or user.voice.channel.id != player.channel_id:
             return "Join the bot's voice channel to use TTS."
-        limits = await self.bot.settings.server(interaction.guild_id)
         if not text or len(text) > limits.max_length:
             return f"Use `/say` with 1–{limits.max_length} characters."
         now = asyncio.get_running_loop().time()
@@ -147,7 +151,7 @@ class Controls(commands.Cog):
                 player.voice = await channel.connect(timeout=15, reconnect=False, self_deaf=True)
                 player.channel_id = channel.id
                 log.info("Joined voice in server %s", interaction.guild_id)
-                message = f"Connected. TTS is on for allowlisted users and text channels. {DISCLOSURE}"
+                message = f"Connected. TTS is on in approved text channels. {DISCLOSURE}"
         await interaction.followup.send(message, ephemeral=True)
 
     @app_commands.command(description="Stop TTS and disconnect from voice.")
@@ -188,6 +192,8 @@ class Controls(commands.Cog):
 
     @app_commands.command(description="See how many TTS messages are waiting.")
     @app_commands.guild_only()
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.checks.has_permissions(administrator=True)
     async def queue(self, interaction: discord.Interaction):
         player = self.bot.player(interaction.guild_id)
         status = "Idle"
@@ -235,15 +241,19 @@ class Controls(commands.Cog):
             f"{DISCLOSURE}", ephemeral=True
         )
 
-    @config.command(description="View or update this server's TTS limits.")
+    @config.command(description="View or update TTS limits and who can use /say.")
     @app_commands.checks.has_permissions(administrator=True)
+    @app_commands.describe(say_access="Who may use /say in approved text channels")
     async def server(self, interaction: discord.Interaction,
                      cooldown: app_commands.Range[int, 1, 60] | None = None,
-                     max_length: app_commands.Range[int, 20, 1000] | None = None):
+                     max_length: app_commands.Range[int, 20, 1000] | None = None,
+                     say_access: Literal["everyone", "allowlist"] | None = None):
         await interaction.response.defer(ephemeral=True)
-        limits = await self.bot.settings.server(interaction.guild_id, cooldown, max_length)
+        async with self.bot.player(interaction.guild_id).lock:
+            limits = await self.bot.settings.server(interaction.guild_id, cooldown, max_length, say_access)
         await interaction.followup.send(
-            f"Per-user cooldown **{limits.cooldown}s** · Message limit **{limits.max_length} characters**",
+            f"Per-user cooldown **{limits.cooldown}s** · Message limit **{limits.max_length} characters**\n"
+            f"Who can use `/say` in approved text channels: **{limits.say_access}**",
             ephemeral=True
         )
 
@@ -262,7 +272,10 @@ class Controls(commands.Cog):
         player = self.bot.player(interaction.guild_id)
         async with player.lock:
             await self.bot.settings.set_allowed(interaction.guild_id, kind, target_id, allow)
-        message = f"Allowed this {kind} to submit TTS." if allow else f"Removed this {kind} from the allowlist."
+        action = "Added to" if allow else "Removed from"
+        message = f"{action} the {kind} allowlist."
+        if kind == "user":
+            message += " User restrictions apply when `/config server say_access:allowlist` is set."
         await interaction.followup.send(message, ephemeral=True)
 
     @config.command(description="List allowed text channels or users.")
